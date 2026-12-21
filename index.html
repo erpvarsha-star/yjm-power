@@ -96,6 +96,8 @@ var CFG = null; var S = null; var tab = 'capture'; var busy = false;
 var AREAS = ['Varsha', 'EO / AIFI', 'Property / Legal', 'Personal / Finance', 'Personal / Home', 'Travel / Claims', 'AI Implementation'];
 var BUCKETS = ['Quick Win', 'Big / Important', 'Someday'];
 var typedKeep = '', briefText = '';
+var capOwner = 'Yash', capLang = 'en-IN', capQs = [], capText = '';
+var SR = window.SpeechRecognition || window.webkitSpeechRecognition, sr = null, dictOn = false, dictBase = '';
 var cap = { phase: 'idle', transcript: '', tasks: [], inboxId: '', created: [], err: '' };
 
 function loadCfg() { try { return JSON.parse(lsGet('cos_cfg') || 'null'); } catch (e) { return null; } }
@@ -199,7 +201,10 @@ function taskEditor(t, i) {
 function captureView() {
   var h = '';
   if (cap.phase === 'review') {
-    h += '<div class="card"><h3>I heard</h3><div class="mute">' + esc(cap.transcript || '(typed)') + '</div></div>';
+    if (capQs.length) h += '<div class="card" style="border-color:var(--warn)"><h3>Quick questions</h3>' + capQs.map(function (q, i) {
+      return '<div class="tiny" style="margin-top:6px">' + esc(q) + '</div><div class="field"><input id="qa' + i + '" placeholder="Answer (optional)" autocomplete="off"></div>'; }).join('') +
+      '<button class="sm pri" data-act="answerQs">Rewrite with my answers</button><div class="tiny" style="margin-top:6px">Or just fix the text below and save.</div></div>';
+    h += '<div class="card"><h3>You said</h3><div class="mute">' + esc(capText || cap.transcript || '(typed)') + '</div></div>';
     h += cap.tasks.map(taskEditor).join('');
     var bad = cap.tasks.some(function (t) { return !t.task.trim() || (!t.owner && t.ownerSpoken); });
     h += '<div class="row"><button class="pri" style="flex:1" data-act="commit"' + (cap.tasks.length && !bad ? '' : ' disabled') + '>Save ' + cap.tasks.length + ' task' + (cap.tasks.length === 1 ? '' : 's') + '</button>' +
@@ -216,12 +221,16 @@ function captureView() {
     h += '</div><button class="pri" data-act="capReset" style="width:100%">Record another</button>';
     return h;
   }
-  var rec = cap.phase === 'recording';
-  h += '<div class="center"><button class="mic' + (rec ? ' rec' : '') + '" data-act="mic">' + (rec ? '⏹' : '🎙') + '</button>' +
-    '<div class="mute">' + (cap.phase === 'parsing' ? 'Understanding your note…' : rec ? 'Recording… tap to stop (<span id="recT">0</span>s)' : 'Tap, speak in Hindi or English, tap again') + '</div></div>';
-  if (cap.err) h += '<div class="card" style="border-color:var(--bad)"><div style="color:var(--bad)">' + esc(cap.err) + '</div><div class="tiny">Nothing was lost. Type it below and tap Understand.</div></div>';
-  h += '<div class="card" style="margin-top:14px"><h3>Or type</h3><textarea id="typed" placeholder="e.g. Kajal ko bolo kal tak GST file karna. Mujhe Friday tak insurance renew karna hai."></textarea>' +
-    '<div class="row" style="margin-top:8px"><button class="pri" data-act="parseText"' + (cap.phase === 'parsing' ? ' disabled' : '') + '>Understand</button></div></div>';
+  var names = ['Yash'].concat(people().map(function (p) { return p.Name; }));
+  h += '<div class="card"><h3>New task</h3>' +
+    '<div class="field"><label>Who is it for?</label><select id="ownerSel" data-act="setCapOwner">' + names.map(function (n) {
+      return '<option value="' + esc(n) + '"' + (capOwner === n ? ' selected' : '') + '>' + (n === 'Yash' ? 'Me (Yash)' : esc(n)) + '</option>'; }).join('') + '</select></div>' +
+    '<div class="row" style="margin:10px 0;align-items:center"><button class="mic' + (dictOn ? ' rec' : '') + '" data-act="dictate" style="width:64px;height:64px;font-size:26px;flex:none">' + (dictOn ? '⏹' : '🎙') + '</button>' +
+    '<div class="chips"><button class="chip' + (capLang === 'en-IN' ? ' on' : '') + '" data-act="setLang" data-v="en-IN">English</button><button class="chip' + (capLang === 'hi-IN' ? ' on' : '') + '" data-act="setLang" data-v="hi-IN">हिंदी</button></div></div>' +
+    '<div class="mute">' + (cap.phase === 'parsing' ? 'Tidying the wording…' : dictOn ? 'Listening… speak, then tap ⏹' : 'Tap the mic and speak, or type. AI only tidies the wording.') + '</div>';
+  if (cap.err) h += '<div style="color:var(--bad);margin:8px 0">' + esc(cap.err) + '</div><div class="tiny">Your text is kept below. Tap Write it up to try again.</div>';
+  h += '<div class="field"><textarea id="typed" placeholder="e.g. dispatch report bhejna, kal shaam tak"></textarea></div>' +
+    '<button class="pri" data-act="parseText" style="width:100%"' + (cap.phase === 'parsing' ? ' disabled' : '') + '>Write it up</button></div>';
   if (S && S.inbox && S.inbox.length) {
     h += '<div class="card"><h3>Unsaved notes</h3>' + S.inbox.slice().reverse().map(function (x) {
       return '<div class="item"><div class="t">' + esc((x.transcript || '').slice(0, 120)) + '</div><div class="row" style="margin-top:6px"><button class="sm pri" data-act="resume" data-v="' + esc(x.id) + '">Review</button><button class="sm" data-act="discardInbox" data-v="' + esc(x.id) + '">Discard</button></div></div>';
@@ -394,10 +403,40 @@ function wavBase64(samples, rate) {
   return btoa(bin);
 }
 function gotParsed(j) {
-  cap.inboxId = j.inboxId; cap.transcript = j.transcript; cap.tasks = j.tasks || [];
-  if (!cap.tasks.length) { cap.phase = 'idle'; cap.err = 'I could not find a task in that. Try again or type it.'; }
+  cap.inboxId = j.inboxId; cap.transcript = j.transcript; capQs = j.questions || [];
+  cap.tasks = (j.tasks || []).map(function (t) {
+    if (capOwner !== 'Yash') { t.owner = capOwner; t.ownerSpoken = ''; t.needsReview = false; }
+    return t;
+  });
+  if (!cap.tasks.length) { cap.phase = 'idle'; cap.err = 'I could not find a task in that. Add a few more words and try again.'; typedKeep = capText; }
   else cap.phase = 'review';
   refresh(true); render();
+}
+function callParse(t) {
+  var go = function () { return api('parse_text', { text: t, owner: capOwner === 'Yash' ? '' : capOwner }); };
+  go().catch(function (e) { if (/Failed to fetch|Load failed|NetworkError/i.test(e.message || '')) return go(); throw e; })
+    .then(gotParsed)
+    .catch(function (e) {
+      var m = e.message || String(e);
+      cap.phase = 'idle'; typedKeep = capText;
+      cap.err = /Failed to fetch|Load failed|NetworkError/i.test(m) ? 'Could not reach your backend. Check internet, then try again.' : m;
+      render();
+    });
+}
+function dictate() {
+  if (dictOn && sr) { sr.stop(); return; }
+  if (!SR) { toast('Voice typing is not available here. Use the mic on your keyboard.', true); return; }
+  var ta = $('typed'); dictBase = ta ? ta.value.trim() : ''; if (dictBase) dictBase += ' ';
+  var fin = '';
+  sr = new SR(); sr.lang = capLang; sr.continuous = true; sr.interimResults = true;
+  sr.onresult = function (e) {
+    var interim = '';
+    for (var i = e.resultIndex; i < e.results.length; i++) { var r = e.results[i]; if (r.isFinal) fin += r[0].transcript + ' '; else interim += r[0].transcript; }
+    var t = $('typed'); if (t) { t.value = dictBase + fin + interim; typedKeep = t.value; }
+  };
+  sr.onerror = function (e) { toast(e.error === 'not-allowed' ? 'Microphone is blocked. Allow it in Chrome site settings.' : 'Voice typing error: ' + e.error, true); };
+  sr.onend = function () { dictOn = false; render(); };
+  try { sr.start(); dictOn = true; render(); } catch (e) { toast('Could not start voice typing', true); }
 }
 
 /* ---------- actions ---------- */
@@ -422,12 +461,20 @@ var ACTIONS = {
     refresh().then(function () { if (S) toast('Connected'); });
   },
   mic: function () { if (cap.phase === 'recording') stopRec(); else if (cap.phase !== 'parsing') startRec(); },
+  setCapOwner: function (el) { capOwner = el.value; },
+  setLang: function (el) { capLang = el.dataset.v; if (dictOn && sr) sr.stop(); else render(); },
+  dictate: function () { dictate(); },
   parseText: function () {
-    var t = ($('typed') || {}).value || ''; if (!t.trim()) { toast('Type something first', true); return; }
-    cap.phase = 'parsing'; cap.err = ''; render();
-    api('parse_text', { text: t }).then(gotParsed).catch(function (e) { cap.phase = 'idle'; cap.err = e.message; render(); });
+    var t = (($('typed') || {}).value || '').trim(); if (!t) { toast('Say or type something first', true); return; }
+    if (dictOn && sr) sr.stop();
+    capText = t; capQs = []; cap.phase = 'parsing'; cap.err = ''; typedKeep = t; render(); callParse(t);
   },
-  capReset: function () { typedKeep = ''; cap = { phase: 'idle', transcript: '', tasks: [], inboxId: '', created: [], err: '' }; render(); },
+  answerQs: function () {
+    var pairs = capQs.map(function (q, i) { var a = (($('qa' + i) || {}).value || '').trim(); return a ? q + ' -> ' + a : ''; }).filter(Boolean);
+    if (!pairs.length) { toast('Type an answer first, or edit the text below', true); return; }
+    capText = capText + '\nClarifications: ' + pairs.join(' | '); capQs = []; cap.phase = 'parsing'; render(); callParse(capText);
+  },
+  capReset: function () { typedKeep = ''; capQs = []; capText = ''; cap = { phase: 'idle', transcript: '', tasks: [], inboxId: '', created: [], err: '' }; render(); },
   resume: function (el) {
     var x = (S.inbox || []).filter(function (i) { return i.id === el.dataset.v; })[0]; if (!x) return;
     cap = { phase: 'review', transcript: x.transcript, tasks: x.tasks, inboxId: x.id, created: [], err: '' }; render();
@@ -524,6 +571,7 @@ document.addEventListener('change', function (e) {
   if (el.dataset.act === 'pickDate') { cap.tasks[i].dueDate = el.value; render(); }
   else if (el.dataset.act === 'setBucket') cap.tasks[i].bucket = el.value;
   else if (el.dataset.act === 'setArea') cap.tasks[i].area = el.value;
+  else if (el.dataset.act === 'setCapOwner') capOwner = el.value;
   else if (el.dataset.act === 'editTask') { cap.tasks[i].task = el.value; render(); }
 });
 document.addEventListener('input', function (e) { var el = e.target; if (el.dataset && el.dataset.act === 'editTask') cap.tasks[+el.dataset.i].task = el.value; });
