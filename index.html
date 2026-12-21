@@ -491,7 +491,18 @@ var ACTIONS = {
     run(function () { return api('owner_update', { name: name, whatsapp: wa, email: em, handles: ha }).then(function () { return refresh(true); }); }, 'Saved');
   },
   recToggle: function (el) { run(function () { return api('rec_update', { id: el.dataset.id, status: el.dataset.v }).then(function () { return refresh(true); }); }); },
-  saveKey: function () { var k = $('keyIn').value.trim(); run(function () { return api('set_key', { key: k }).then(function () { return refresh(true); }); }, k ? 'Key saved' : 'Key removed'); },
+  saveKey: function () {
+    var k = ($('keyIn').value || '').trim();
+    if (!k) { toast('Paste the Gemini key first', true); return; }
+    toast('Saving key…');
+    api('set_key', { key: k }).then(function (r) {
+      if (!r || !r.configured) throw new Error('Server did not save the key. Reload the app and try again.');
+      return api('ping');
+    }).then(function (p) {
+      if (!p || !p.hasKey) throw new Error('Key not confirmed by server. Check the Apps Script deployment is the latest version.');
+      toast('Key saved and confirmed \u2713'); return refresh(true);
+    }).catch(function (e) { toast(e.message || String(e), true); });
+  },
   toggle: function (el) { run(function () { return api('set_setting', { key: el.dataset.v, value: el.dataset.on === '1' ? 'FALSE' : 'TRUE' }).then(function () { return refresh(true); }); }); },
   reload: function () { location.reload(); },
   disconnect: function () { if (confirm('Disconnect this phone? Your data stays in the Sheet.')) { lsDel('cos_cfg'); lsDel('cos_state'); CFG = null; S = null; render(); } },
