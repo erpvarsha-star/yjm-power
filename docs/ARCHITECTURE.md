@@ -27,7 +27,7 @@ setup link or code from `emailSetupLink` in the script editor.
 
 ## Backend actions the app uses
 `state`, `commit`, `ceo_update`, `delegate_ceo`, `del_update`, `rec_update`,
-`owner_update`, `mark_sent`, `send_email`, `set_setting`, `discard_inbox`, `briefing`
+`owner_update`, `task_edit`, `task_delete` (both 4.2), `mark_sent`, `send_email`, `set_setting`, `discard_inbox`, `briefing`
 
 ## Publishing
 - App changes: merge into `main`; GitHub Pages publishes it. Reopen the app on the phone.

@@ -151,6 +151,9 @@ function day(v) { return String(v || '').slice(0, 10); }
 function isLate(d) { return d.overdueDays > 0; }
 function isStuck(d) { return d['Staff Flag'] === 'STUCK'; }
 function dueNow(c) { return c.Status === 'Today' || (day(c['Target Date']) && day(c['Target Date']) <= localToday()); }
+/* Edit and Delete need backend 4.2 or newer */
+function canEdit() { return !!S && parseFloat(S.version) >= 4.2; }
+function editButton(id) { return canEdit() ? '<button class="sm" data-act="editTask" data-id="' + esc(id) + '">Edit</button>' : ''; }
 function badgeCount() { return delOpen().filter(function (d) { return isStuck(d) || isLate(d); }).length; }
 
 /* ---------- render ---------- */
@@ -227,7 +230,7 @@ function mineRow(c) {
     (c.Status === 'Today' ? '<span class="badge green">Today</span>' : '') + '<span class="tiny">' + esc(c.Area || '') + '</span></div>' +
     '<div class="row"><button class="sm ok" data-act="ceoDone" data-id="' + esc(c.ID) + '">Done</button>' +
     (c.Status === 'Today' ? '<button class="sm" data-act="ceoUnlock" data-id="' + esc(c.ID) + '">Not today</button>' : '<button class="sm" data-act="ceoToday" data-id="' + esc(c.ID) + '">Do today</button>') +
-    '<button class="sm" data-act="delegatePick" data-id="' + esc(c.ID) + '">Delegate</button></div></div>';
+    '<button class="sm" data-act="delegatePick" data-id="' + esc(c.ID) + '">Delegate</button>' + editButton(c.ID) + '</div></div>';
 }
 var FILTERS = [['now', 'Today', dueNow], ['Big / Important', 'Important'], ['Quick Win', 'Quick'], ['Someday', 'Someday'], ['all', 'All', function () { return true; }]];
 function mineView() {
@@ -255,12 +258,13 @@ function delRow(d) {
     (isLate(d) ? '<span class="badge red">' + d.overdueDays + 'd late</span>' : '') +
     (d['Follow-Up Date'] ? '<span class="badge">' + esc(nice(d['Follow-Up Date'])) + '</span>' : '') +
     (!d.unassigned && !d['Sent Via'] ? '<span class="badge amber">Not told yet</span>' : '') + '</div>' +
+    (d.unassigned ? '' : '<div class="tiny" style="margin-bottom:6px">' + (day(d['Delegated Date']) ? 'Given ' + esc(nice(day(d['Delegated Date']))) : 'Given date not recorded') + '</div>') +
     (last ? '<div class="tiny" style="margin-bottom:6px">' + esc(last) + '</div>' : '') + '<div class="row">';
   if (d.unassigned) {
     if (d.suggestedOwner) h += '<button class="sm pri" data-act="assign" data-id="' + esc(d.ID) + '" data-v="' + esc(d.suggestedOwner) + '">Give to ' + esc(d.suggestedOwner) + '</button>';
     h += '<button class="sm pri" data-act="assignPick" data-id="' + esc(d.ID) + '">Choose person</button>';
   } else h += sendButtons(d) + '<button class="sm" data-act="assignPick" data-id="' + esc(d.ID) + '">Reassign</button>';
-  return h + '<button class="sm ok" data-act="delDone" data-id="' + esc(d.ID) + '">Done</button>' +
+  return h + editButton(d.ID) + '<button class="sm ok" data-act="delDone" data-id="' + esc(d.ID) + '">Done</button>' +
     '<label class="tiny">Date <input type="date" class="chip" style="width:auto" data-act="delDue" data-id="' + esc(d.ID) + '" value="' + esc(day(d['Follow-Up Date'])) + '"></label></div></div>';
 }
 function teamView() {
@@ -377,6 +381,23 @@ var ACTIONS = {
     closeSheet();
     run(function () { return api('delegate_ceo', { id: el.dataset.id, owner: el.dataset.v }).then(function (j) {
       return refresh(true).then(function () { var d = j.created[0]; tab = 'team'; teamFilter = 'p:' + d.Owner; render(); toast('Delegated. Tap WhatsApp to tell them.'); }); }); });
+  },
+  editTask: function (el) {
+    var id = el.dataset.id, t = ((S.del || []).concat(S.ceo || [])).filter(function (x) { return x.ID === id; })[0]; if (!t) return;
+    openSheet('<h3 style="margin:0 0 6px">Edit ' + esc(id) + '</h3><div class="field"><textarea id="eText" rows="4">' + esc(t.Task) + '</textarea></div>' +
+      '<div class="row sp"><div class="row"><button class="pri" data-act="saveTask" data-id="' + esc(id) + '">Save</button><button data-act="closeSheet">Cancel</button></div>' +
+      '<button class="bad" data-act="dropTask" data-id="' + esc(id) + '">Delete task</button></div>');
+  },
+  saveTask: function (el) {
+    var id = el.dataset.id, text = $('eText').value.trim();
+    if (!text) { toast('The task cannot be empty', true); return; }
+    if (busy) return;
+    closeSheet(); act('task_edit', { id: id, task: text }, /^DEL-/.test(id) ? 'Saved. If you already sent it, send it again.' : 'Saved');
+  },
+  dropTask: function (el) {
+    if (busy || !confirm('Delete this task? It is marked Dropped in the Sheet and can be restored there.')) return;
+    var id = el.dataset.id; closeSheet();
+    saved = null; act('task_delete', { id: id }, 'Deleted');
   },
   assignPick: function (el) { pickPerson(el.dataset.id, 'Give to', 'assign'); },
   assign: function (el) {

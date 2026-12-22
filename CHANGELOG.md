@@ -1,6 +1,9 @@
 # Changelog
 
 ## 22 Dec 2026
+- Delegated tasks show the day they were given. Reassigning sets that day again (script 4.2).
+- Edit a task's text and delete a wrong task from the phone (needs script 4.2). Delete marks the row Dropped and copies it to Dropped & Archive.
+- Script emails now say YJM ACTION (script 4.2).
 - Removed the AI step before saving. Typed text saves directly ([PR 1](https://github.com/erpvarsha-star/yjm-power/pull/1)).
 - Removed the in-app mic. The phone keyboard's mic does voice to text (PR 1).
 - New screens: Add, My tasks, Delegated, More (PR 1).
