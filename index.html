@@ -45,9 +45,13 @@ textarea{min-height:76px;resize:vertical}
 .chip.warn{border-color:var(--warn);color:var(--warn)}
 .badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:99px;background:#eef2f6;color:#344054;margin-right:4px}
 .badge.red{background:#fdecea;color:var(--bad)}.badge.green{background:#e6f6ec;color:var(--ok)}.badge.amber{background:#fff4dd;color:var(--warn)}
-.mic{width:132px;height:132px;border-radius:50%;border:0;background:var(--ink);color:#fff;font-size:46px;margin:14px auto 6px;display:block;box-shadow:0 8px 24px rgba(20,33,61,.3)}
-.mic.rec{background:var(--bad);animation:pulse 1.2s infinite}
-@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(192,57,43,.5)}100%{box-shadow:0 0 0 28px rgba(192,57,43,0)}}
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:8px}
+.tile{padding:10px 2px;font-size:12px;color:var(--mute);line-height:1.3}
+.tile b{display:block;font-size:22px;color:var(--ink)}
+.tile b.hot{color:var(--bad)}
+.tile.on{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+button.big{display:block;width:100%;padding:14px;font-size:17px;margin-top:10px}
+button.link{border:0;background:none;padding:4px 0;font-size:13px;color:var(--mute);text-decoration:underline}
 .item{padding:11px 0;border-top:1px solid var(--line)}.item:first-of-type{border-top:0}
 .item .t{font-size:16px;line-height:1.35}
 .toast{position:fixed;left:50%;bottom:calc(86px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#101828;color:#fff;border-radius:10px;padding:10px 16px;font-size:14px;z-index:20;max-width:90%}
@@ -95,10 +99,9 @@ function nice(ymd) { if (!/^\d{4}-\d{2}-\d{2}/.test(ymd || '')) return ''; var p
 var CFG = null; var S = null; var tab = 'capture'; var busy = false;
 var AREAS = ['Varsha', 'EO / AIFI', 'Property / Legal', 'Personal / Finance', 'Personal / Home', 'Travel / Claims', 'AI Implementation'];
 var BUCKETS = ['Quick Win', 'Big / Important', 'Someday'];
-var typedKeep = '', briefText = '';
-var capOwner = 'Yash', capLang = 'en-IN', capQs = [], capText = '';
-var SR = window.SpeechRecognition || window.webkitSpeechRecognition, sr = null, dictOn = false, dictBase = '';
-var cap = { phase: 'idle', transcript: '', tasks: [], inboxId: '', created: [], err: '' };
+var briefText = '', saved = null, saving = false, saveErr = '';
+function newDraft(owner) { return { text: '', owner: owner || 'Yash', due: '', bucket: 'Quick Win', area: 'Varsha', more: false }; }
+var draft = newDraft();
 
 function loadCfg() { try { return JSON.parse(lsGet('cos_cfg') || 'null'); } catch (e) { return null; } }
 function saveCfg(c) { CFG = c; lsSet('cos_cfg', JSON.stringify(c)); }
@@ -143,24 +146,31 @@ function refresh(quiet) {
 /* ---------- derived ---------- */
 function people() { return (S && S.people || []).filter(function (p) { return p.Type !== 'AI Agent' && p.Name !== 'Yash'; }); }
 function delOpen() { return (S && S.del || []).filter(function (d) { return d.Status !== 'Done'; }); }
-function badgeCount() {
-  if (!S) return 0;
-  return delOpen().filter(function (d) { return d['Staff Flag'] === 'STUCK' || d.overdueDays > 0; }).length;
-}
+function ceoOpen() { return (S && S.ceo || []).filter(function (c) { return c.Status !== 'Done' && c.Status !== 'Delegated'; }); }
+function day(v) { return String(v || '').slice(0, 10); }
+function isLate(d) { return d.overdueDays > 0; }
+function isStuck(d) { return d['Staff Flag'] === 'STUCK'; }
+function dueNow(c) { return c.Status === 'Today' || (day(c['Target Date']) && day(c['Target Date']) <= localToday()); }
+function badgeCount() { return delOpen().filter(function (d) { return isStuck(d) || isLate(d); }).length; }
 
 /* ---------- render ---------- */
+var TABS = [['capture', '➕', 'Add'], ['mine', '✅', 'My tasks'], ['team', '👥', 'Delegated'], ['more', '⚙️', 'More']];
 function render() {
-  var tabs = [['capture', '🎙', 'Capture'], ['today', '☀️', 'Today'], ['team', '👥', 'Team'], ['queue', '📋', 'Queue'], ['more', '⚙️', 'More']];
-  $('nav').innerHTML = tabs.map(function (t) {
-    var b = t[0] === 'team' && S && badgeCount() ? '<span class="dot">' + badgeCount() + '</span>' : '';
-    return '<button data-act="tab" data-v="' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '"><i>' + t[1] + '</i>' + t[2] + b + '</button>';
+  $('nav').innerHTML = TABS.map(function (t) {
+    var n = t[0] === 'team' ? badgeCount() : t[0] === 'mine' ? ceoOpen().filter(dueNow).length : 0;
+    return '<button data-act="tab" data-v="' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '"><i>' + t[1] + '</i>' + t[2] + (n ? '<span class="dot">' + n + '</span>' : '') + '</button>';
   }).join('');
-  $('hSub').textContent = S ? nice(S.today) : '';
+  $('hSub').textContent = nice(localToday());
   if (!CFG) { $('main').innerHTML = connectView(); return; }
-  var v = { capture: captureView, today: todayView, team: teamView, queue: queueView, more: moreView }[tab];
-  var keep = $('typed') ? $('typed').value : typedKeep;
+  var v = { capture: captureView, mine: mineView, team: teamView, more: moreView }[tab];
+  /* keep the keyboard and cursor while a background refresh redraws the screen */
+  var a = document.activeElement, focus = a && a.id === 'typed' ? [a.selectionStart, a.selectionEnd] : null;
+  if ($('typed')) draft.text = $('typed').value;
   $('main').innerHTML = v();
-  if ($('typed')) { $('typed').value = keep || ''; typedKeep = keep || ''; }
+  if ($('typed')) {
+    $('typed').value = draft.text;
+    if (focus) { $('typed').focus(); $('typed').setSelectionRange(focus[0], focus[1]); }
+  }
 }
 
 function connectView() {
@@ -168,175 +178,128 @@ function connectView() {
     '<div class="field"><textarea id="codeIn" placeholder="Paste setup code"></textarea></div>' +
     '<button class="pri" data-act="connect">Connect</button></div>';
 }
+function loading() { return '<div class="card center mute">Loading…</div>'; }
+function chip(label, on, act, v, extra) { return '<button class="chip' + (on ? ' on' : '') + '" data-act="' + act + '" data-v="' + esc(v) + '"' + (extra || '') + '>' + esc(label) + '</button>'; }
+function options(list, sel) { return list.map(function (o) { return '<option' + (o === sel ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join(''); }
 
-/* ----- Capture ----- */
-function ownerChips(sel, i) {
-  var names = ['Yash'].concat(people().map(function (p) { return p.Name; }));
-  return '<div class="chips">' + names.map(function (n) {
-    return '<button class="chip' + (sel === n ? ' on' : '') + '" data-act="setOwner" data-i="' + i + '" data-v="' + esc(n) + '">' + (n === 'Yash' ? 'Me' : esc(n)) + '</button>';
-  }).join('') + '</div>';
-}
-function dueChips(sel, i) {
-  var t = S ? S.today : localToday();
-  var opts = [['', 'No date'], [t, 'Today'], [addDays(t, 1), 'Tomorrow'], [addDays(t, 3), '+3 days'], [addDays(t, 7), 'Next week']];
-  var custom = sel && !opts.some(function (o) { return o[0] === sel; });
-  return '<div class="chips">' + opts.map(function (o) {
-    return '<button class="chip' + (sel === o[0] ? ' on' : '') + '" data-act="setDue" data-i="' + i + '" data-v="' + o[0] + '">' + o[1] + '</button>';
-  }).join('') + (custom ? '<button class="chip on" data-act="setDue" data-i="' + i + '" data-v="' + esc(sel) + '">' + esc(nice(sel)) + '</button>' : '') +
-    '<input type="date" class="chip" style="width:auto" data-act="pickDate" data-i="' + i + '" value="' + esc(sel || '') + '"></div>';
-}
-function taskEditor(t, i) {
-  var spoken = t.ownerSpoken ? '<div class="tiny" style="color:var(--warn)">I heard "' + esc(t.ownerSpoken) + '" but that person is not in your team list. Pick below or add them in More.</div>' : '';
-  return '<div class="card" style="' + (t.needsReview ? 'border-color:var(--warn)' : '') + '">' +
-    '<div class="row sp"><span class="tiny">Task ' + (i + 1) + (t.needsReview ? ' · please check' : '') + '</span><button class="sm bad" data-act="dropTask" data-i="' + i + '">Remove</button></div>' +
-    '<div class="field"><textarea data-act="editTask" data-i="' + i + '" style="min-height:58px">' + esc(t.task) + '</textarea></div>' +
-    '<div class="tiny">Who</div>' + spoken + ownerChips(t.owner || (t.ownerSpoken ? '' : 'Yash'), i) +
-    '<div class="tiny">Due</div>' + dueChips(t.dueDate, i) +
-    (t.owner === 'Yash' || !t.owner ? '<div class="chips"><button class="chip' + (t.markToday ? ' on' : '') + '" data-act="toggleToday" data-i="' + i + '">Do today</button></div>' : '') +
-    '<div class="row"><select data-act="setBucket" data-i="' + i + '" style="flex:1">' + BUCKETS.map(function (b) { return '<option' + (b === t.bucket ? ' selected' : '') + '>' + esc(b) + '</option>'; }).join('') + '</select>' +
-    '<select data-act="setArea" data-i="' + i + '" style="flex:1">' + AREAS.map(function (a) { return '<option' + (a === t.area ? ' selected' : '') + '>' + esc(a) + '</option>'; }).join('') + '</select></div>' +
-    (t.notes ? '<div class="tiny" style="margin-top:6px">' + esc(t.notes) + '</div>' : '') +
-    (t.recurring ? '<div class="tiny">Repeats: ' + esc(t.recurring) + ' (goes to Checklists)</div>' : '') + '</div>';
-}
+/* ----- Add: one screen, one Save ----- */
 function captureView() {
   var h = '';
-  if (cap.phase === 'review') {
-    if (capQs.length) h += '<div class="card" style="border-color:var(--warn)"><h3>Quick questions</h3>' + capQs.map(function (q, i) {
-      return '<div class="tiny" style="margin-top:6px">' + esc(q) + '</div><div class="field"><input id="qa' + i + '" placeholder="Answer (optional)" autocomplete="off"></div>'; }).join('') +
-      '<button class="sm pri" data-act="answerQs">Rewrite with my answers</button><div class="tiny" style="margin-top:6px">Or just fix the text below and save.</div></div>';
-    h += '<div class="card"><h3>You said</h3><div class="mute">' + esc(capText || cap.transcript || '(typed)') + '</div></div>';
-    h += cap.tasks.map(taskEditor).join('');
-    var bad = cap.tasks.some(function (t) { return !t.task.trim() || (!t.owner && t.ownerSpoken); });
-    h += '<div class="row"><button class="pri" style="flex:1" data-act="commit"' + (cap.tasks.length && !bad ? '' : ' disabled') + '>Save ' + cap.tasks.length + ' task' + (cap.tasks.length === 1 ? '' : 's') + '</button>' +
-      '<button data-act="capReset">Discard</button></div>';
-    if (bad) h += '<div class="tiny" style="margin-top:6px">Pick a person for every task marked in amber.</div>';
-    return h;
+  if (saved) {
+    h += '<div class="card" style="border-color:var(--ok)"><h3 style="color:var(--ok)">Saved ✓</h3>' + saved.map(function (c) {
+      if (c.type === 'DEL') return '<div class="item"><div class="t">' + esc(c.Task) + '</div><div class="tiny" style="margin:4px 0">' + esc(c.ID) + ' → ' + esc(c.Owner) + ' · tell them now:</div><div class="row">' + sendButtons(c) + '</div></div>';
+      return '<div class="item"><div class="t">' + esc(c.task) + '</div><div class="tiny">' + esc(c.id) + ' · in My tasks</div></div>';
+    }).join('') + '</div>';
   }
-  if (cap.phase === 'saved') {
-    h += '<div class="card"><h3>Saved</h3>';
-    cap.created.forEach(function (c) {
-      if (c.type === 'DEL') h += '<div class="item"><div class="t">' + esc(c.ID) + ' → <b>' + esc(c.Owner) + '</b>: ' + esc(c.Task) + '</div><div class="row" style="margin-top:6px">' + sendButtons(c) + '</div></div>';
-      else h += '<div class="item"><div class="t">' + esc(c.id) + ' ' + esc(c.task) + '</div><div class="tiny">' + (c.type === 'REC' ? 'Added to Checklists' : 'In your queue') + '</div></div>';
-    });
-    h += '</div><button class="pri" data-act="capReset" style="width:100%">Record another</button>';
-    return h;
-  }
-  var names = ['Yash'].concat(people().map(function (p) { return p.Name; }));
-  h += '<div class="card"><h3>New task</h3>' +
-    '<div class="field"><label>Who is it for?</label><select id="ownerSel" data-act="setCapOwner">' + names.map(function (n) {
-      return '<option value="' + esc(n) + '"' + (capOwner === n ? ' selected' : '') + '>' + (n === 'Yash' ? 'Me (Yash)' : esc(n)) + '</option>'; }).join('') + '</select></div>' +
-    '<div class="row" style="margin:10px 0;align-items:center"><button class="mic' + (dictOn ? ' rec' : '') + '" data-act="dictate" style="width:64px;height:64px;font-size:26px;flex:none">' + (dictOn ? '⏹' : '🎙') + '</button>' +
-    '<div class="chips"><button class="chip' + (capLang === 'en-IN' ? ' on' : '') + '" data-act="setLang" data-v="en-IN">English</button><button class="chip' + (capLang === 'hi-IN' ? ' on' : '') + '" data-act="setLang" data-v="hi-IN">हिंदी</button></div></div>' +
-    '<div class="mute">' + (cap.phase === 'parsing' ? 'Tidying the wording…' : dictOn ? 'Listening… speak, then tap ⏹' : 'Tap the mic and speak, or type. AI only tidies the wording.') + '</div>';
-  if (cap.err) h += '<div style="color:var(--bad);margin:8px 0">' + esc(cap.err) + '</div><div class="tiny">Your text is kept below. Tap Write it up to try again.</div>';
-  h += '<div class="field"><textarea id="typed" placeholder="e.g. dispatch report bhejna, kal shaam tak"></textarea></div>' +
-    '<button class="pri" data-act="parseText" style="width:100%"' + (cap.phase === 'parsing' ? ' disabled' : '') + '>Write it up</button></div>';
+  var today = localToday();
+  var dues = [['', 'No date'], [today, 'Today'], [addDays(today, 1), 'Tomorrow'], [addDays(today, 3), '+3 days'], [addDays(today, 7), 'Next week']];
+  h += '<div class="card"><textarea id="typed" rows="3" placeholder="What needs to be done? Type, or use the keyboard mic."></textarea>' +
+    '<div class="tiny" style="margin-top:10px">Who</div><div class="chips">' + ['Yash'].concat(people().map(function (p) { return p.Name; })).map(function (n) {
+      return chip(n === 'Yash' ? 'Me' : n, draft.owner === n, 'who', n); }).join('') + '</div>' +
+    '<div class="tiny">Due</div><div class="chips">' + dues.map(function (o) { return chip(o[1], draft.due === o[0], 'due', o[0]); }).join('') +
+      '<input type="date" class="chip" style="width:auto" data-act="pickDate" value="' + esc(draft.due) + '"></div>' +
+    (draft.owner !== 'Yash' && !draft.due ? '<div class="tiny">No date = follow up in 3 days.</div>' : '') +
+    (draft.more ? '<div class="row" style="margin:8px 0"><select data-act="setBucket" style="flex:1">' + options(BUCKETS, draft.bucket) + '</select><select data-act="setArea" style="flex:1">' + options(AREAS, draft.area) + '</select></div>'
+      : '<button class="link" data-act="moreOpts">Priority and area</button>') +
+    '<button class="pri big" data-act="save"' + (saving ? ' disabled' : '') + '>' + (saving ? 'Saving…' : draft.owner === 'Yash' ? 'Save for me' : 'Save and give to ' + esc(draft.owner)) + '</button>' +
+    (saveErr ? '<div style="color:var(--bad);margin-top:8px">Not saved: ' + esc(saveErr) + '<br>Your text is kept. Tap save again.</div>' : '') + '</div>';
   if (S && S.inbox && S.inbox.length) {
     h += '<div class="card"><h3>Unsaved notes</h3>' + S.inbox.slice().reverse().map(function (x) {
-      return '<div class="item"><div class="t">' + esc((x.transcript || '').slice(0, 120)) + '</div><div class="row" style="margin-top:6px"><button class="sm pri" data-act="resume" data-v="' + esc(x.id) + '">Review</button><button class="sm" data-act="discardInbox" data-v="' + esc(x.id) + '">Discard</button></div></div>';
+      return '<div class="item"><div class="t">' + esc((x.transcript || '').slice(0, 160)) + '</div><div class="row" style="margin-top:6px"><button class="sm pri" data-act="useNote" data-v="' + esc(x.id) + '">Use text</button><button class="sm" data-act="discardInbox" data-v="' + esc(x.id) + '">Discard</button></div></div>';
     }).join('') + '</div>';
   }
   return h;
 }
 function sendButtons(d) {
-  var h = '';
-  if (d.waUrl) h += '<button class="wa sm" data-act="wa" data-id="' + esc(d.ID) + '">WhatsApp</button>';
-  else h += '<button class="sm" data-act="needPhone" data-v="' + esc(d.Owner) + '">No number yet</button>';
+  var h = d.waUrl ? '<button class="wa sm" data-act="wa" data-id="' + esc(d.ID) + '">WhatsApp</button>'
+    : '<button class="sm" data-act="needPhone" data-v="' + esc(d.Owner) + '">No number yet</button>';
   if (d.hasEmail) h += '<button class="sm" data-act="email" data-id="' + esc(d.ID) + '">Email</button>';
   if (d.staffUrl) h += '<button class="sm" data-act="copyLink" data-id="' + esc(d.ID) + '">Copy link</button>';
   return h;
 }
 
-/* ----- Today ----- */
-function ceoRow(c, extra) {
-  return '<div class="item"><div class="t">' + esc(c.Task) + '</div><div class="row" style="margin:4px 0"><span class="badge">' + esc(c.ID) + '</span><span class="badge">' + esc(c.Bucket) + '</span>' +
-    (c['Target Date'] ? '<span class="badge amber">' + esc(nice(c['Target Date'])) + '</span>' : '') + '</div><div class="row">' + extra + '</div></div>';
+/* ----- My tasks ----- */
+var myFilter = 'now';
+function mineRow(c) {
+  var t = day(c['Target Date']), late = t && t < localToday();
+  return '<div class="item"><div class="t">' + esc(c.Task) + '</div><div class="row" style="margin:4px 0">' +
+    (t ? '<span class="badge ' + (late ? 'red' : 'amber') + '">' + esc(nice(t)) + '</span>' : '') +
+    (c.Status === 'Today' ? '<span class="badge green">Today</span>' : '') + '<span class="tiny">' + esc(c.Area || '') + '</span></div>' +
+    '<div class="row"><button class="sm ok" data-act="ceoDone" data-id="' + esc(c.ID) + '">Done</button>' +
+    (c.Status === 'Today' ? '<button class="sm" data-act="ceoUnlock" data-id="' + esc(c.ID) + '">Not today</button>' : '<button class="sm" data-act="ceoToday" data-id="' + esc(c.ID) + '">Do today</button>') +
+    '<button class="sm" data-act="delegatePick" data-id="' + esc(c.ID) + '">Delegate</button></div></div>';
 }
-function todayView() {
-  if (!S) return '<div class="card center mute">Loading…</div>';
-  var h = '<div class="card"><h3>Briefing</h3><div class="brief" id="briefBox">' + esc(briefText) + '</div><div class="row" style="margin-top:8px"><button class="sm" data-act="brief">Refresh</button><button class="sm" data-act="speak">🔊 Read aloud</button></div></div>';
-  if (S.calendar && S.calendar.length) h += '<div class="card"><h3>Calendar</h3>' + S.calendar.map(function (e) { return '<div class="item"><b>' + esc(e.allDay ? 'All day' : e.start + '–' + e.end) + '</b> ' + esc(e.title) + '</div>'; }).join('') + '</div>';
-  var stuck = delOpen().filter(function (d) { return d['Staff Flag'] === 'STUCK'; });
-  if (stuck.length) h += '<div class="card" style="border-color:var(--bad)"><h3>Stuck, needs you</h3>' + stuck.map(function (d) {
-    return '<div class="item"><div class="t">' + esc(d.Task) + '</div><div class="tiny">' + esc(d.Owner) + ' · ' + esc((d['Last Update / Notes'] || '').split('\n').pop()) + '</div></div>'; }).join('') + '</div>';
-  if (S.staffUpdates && S.staffUpdates.length) h += '<div class="card"><h3>Team updates</h3>' + S.staffUpdates.slice(0, 8).map(function (u) {
-    return '<div class="item"><span class="badge ' + (u.status === 'Done' ? 'green' : u.flag ? 'red' : 'amber') + '">' + esc(u.flag ? 'Stuck' : u.status) + '</span> ' + esc(u.owner) + ': ' + esc(u.task) + '</div>'; }).join('') + '</div>';
-  var today = S.ceo.filter(function (c) { return c.Status === 'Today'; });
-  h += '<div class="card"><h3>Locked for today (' + today.length + ')</h3>' + (today.length ? today.map(function (c) {
-    return ceoRow(c, '<button class="sm ok" data-act="ceoDone" data-id="' + esc(c.ID) + '">Done</button><button class="sm" data-act="ceoUnlock" data-id="' + esc(c.ID) + '">Not today</button><button class="sm" data-act="delegatePick" data-id="' + esc(c.ID) + '">Delegate</button>'); }).join('') : '<div class="mute">Nothing locked. Pick from Queue, or record one.</div>') + '</div>';
-  var nud = (S.nudges || []).filter(function (n) { return n.hasPhone; });
-  if (nud.length) h += '<div class="card"><h3>Chase overdue</h3>' + nud.map(function (n) {
-    return '<div class="item row sp"><span>' + esc(n.owner) + ' · ' + n.count + ' overdue</span><button class="wa sm" data-act="nudge" data-v="' + esc(n.owner) + '">WhatsApp</button></div>'; }).join('') + '</div>';
-  return h;
-}
-
-/* ----- Team ----- */
-function delRow(d) {
-  var flag = d['Staff Flag'] === 'STUCK' ? '<span class="badge red">Stuck</span>' : '';
-  var st = '<span class="badge ' + (d.Status === 'Done' ? 'green' : d.Status === 'In Progress' ? 'amber' : '') + '">' + esc(d.Status) + '</span>';
-  var od = d.overdueDays > 0 && d.Status !== 'Done' ? '<span class="badge red">' + d.overdueDays + 'd late</span>' : '';
-  var due = d['Follow-Up Date'] ? '<span class="badge">' + esc(nice(d['Follow-Up Date'])) + '</span>' : '';
-  var sent = d['Sent Via'] ? '<span class="badge green">Sent ' + esc(d['Sent Via']) + '</span>' : (d.unassigned ? '' : '<span class="badge amber">Not sent</span>');
-  var last = (d['Last Update / Notes'] || '').split('\n').pop();
-  var acts = '';
-  if (d.unassigned) {
-    if (d.suggestedOwner) acts += '<button class="sm pri" data-act="assign" data-id="' + esc(d.ID) + '" data-v="' + esc(d.suggestedOwner) + '">Give to ' + esc(d.suggestedOwner) + '</button>';
-    acts += '<button class="sm" data-act="assignPick" data-id="' + esc(d.ID) + '">Choose person</button>';
-  } else {
-    if (d.Status !== 'Done') acts += sendButtons(d);
-    if (d.Status !== 'Done') acts += '<button class="sm ok" data-act="delDone" data-id="' + esc(d.ID) + '">Done</button><button class="sm" data-act="assignPick" data-id="' + esc(d.ID) + '">Reassign</button>';
+var FILTERS = [['now', 'Today', dueNow], ['Big / Important', 'Important'], ['Quick Win', 'Quick'], ['Someday', 'Someday'], ['all', 'All', function () { return true; }]];
+function mineView() {
+  if (!S) return loading();
+  var items = ceoOpen(), test = {};
+  FILTERS.forEach(function (f) { test[f[0]] = f[2] || function (c) { return c.Bucket === f[0]; }; });
+  var h = '<div class="chips">' + FILTERS.map(function (f) { return chip(f[1] + ' ' + items.filter(test[f[0]]).length, myFilter === f[0], 'qf', f[0]); }).join('') + '</div>';
+  var rows = items.filter(test[myFilter]).sort(function (a, b) { return (day(a['Target Date']) || '9999').localeCompare(day(b['Target Date']) || '9999'); });
+  h += '<div class="card">' + (rows.length ? rows.map(mineRow).join('') : '<div class="mute">' + (myFilter === 'now' ? 'Nothing for today. Open Important or Quick and tap “Do today”.' : 'Nothing here.') + '</div>') + '</div>';
+  if (myFilter === 'now') {
+    if (S.calendar && S.calendar.length) h += '<div class="card"><h3>Calendar</h3>' + S.calendar.map(function (e) { return '<div class="item"><b>' + esc(e.allDay ? 'All day' : e.start + '–' + e.end) + '</b> ' + esc(e.title) + '</div>'; }).join('') + '</div>';
   }
-  return '<div class="item"><div class="t">' + esc(d.Task) + '</div><div class="row" style="margin:4px 0"><span class="badge">' + esc(d.ID) + '</span>' + st + flag + od + due + sent + '</div>' +
-    (last ? '<div class="tiny" style="margin-bottom:6px">' + esc(last) + '</div>' : '') + '<div class="row">' + acts + '</div></div>';
-}
-var teamFilter = 'all';
-function teamView() {
-  if (!S) return '<div class="card center mute">Loading…</div>';
-  var open = delOpen();
-  var names = []; open.forEach(function (d) { var k = d.unassigned ? '__none' : d.Owner; if (names.indexOf(k) < 0) names.push(k); });
-  var h = '<div class="chips"><button class="chip' + (teamFilter === 'all' ? ' on' : '') + '" data-act="tf" data-v="all">All ' + open.length + '</button>' +
-    names.map(function (n) { var c = open.filter(function (d) { return (d.unassigned ? '__none' : d.Owner) === n; }).length;
-      return '<button class="chip' + (teamFilter === n ? ' on' : '') + (n === '__none' ? ' warn' : '') + '" data-act="tf" data-v="' + esc(n) + '">' + (n === '__none' ? 'Needs owner' : esc(n)) + ' ' + c + '</button>'; }).join('') + '</div>';
-  var rows = open.filter(function (d) { return teamFilter === 'all' || (d.unassigned ? '__none' : d.Owner) === teamFilter; });
-  rows.sort(function (a, b) { return (b['Staff Flag'] === 'STUCK') - (a['Staff Flag'] === 'STUCK') || b.overdueDays - a.overdueDays; });
-  h += '<div class="card">' + (rows.length ? rows.map(delRow).join('') : '<div class="mute">Nothing open.</div>') + '</div>';
-  var done = (S.del || []).filter(function (d) { return d.Status === 'Done'; }).length;
-  h += '<div class="tiny center">' + done + ' delegated items completed</div>';
   return h;
 }
 
-/* ----- Queue ----- */
-var qFilter = 'Big / Important';
-function queueView() {
-  if (!S) return '<div class="card center mute">Loading…</div>';
-  var items = S.ceo.filter(function (c) { return c.Status !== 'Done' && c.Status !== 'Delegated'; });
-  var h = '<div class="chips">' + BUCKETS.map(function (b) { var n = items.filter(function (c) { return c.Bucket === b; }).length;
-    return '<button class="chip' + (qFilter === b ? ' on' : '') + '" data-act="qf" data-v="' + esc(b) + '">' + esc(b) + ' ' + n + '</button>'; }).join('') + '</div>';
-  var rows = items.filter(function (c) { return c.Bucket === qFilter; });
-  h += '<div class="card">' + (rows.length ? rows.map(function (c) {
-    return ceoRow(c, (c.Status === 'Today' ? '<span class="badge green">Today</span>' : '<button class="sm pri" data-act="ceoToday" data-id="' + esc(c.ID) + '">Do today</button>') +
-      '<button class="sm" data-act="delegatePick" data-id="' + esc(c.ID) + '">Delegate</button><button class="sm ok" data-act="ceoDone" data-id="' + esc(c.ID) + '">Done</button>'); }).join('') : '<div class="mute">Empty.</div>') + '</div>';
+/* ----- Delegated: monitor ----- */
+var teamFilter = 'all';
+function teamMatch(d, f) {
+  return f === 'all' || (f === 'late' && isLate(d)) || (f === 'stuck' && isStuck(d)) || (f === 'none' && d.unassigned) || (!d.unassigned && f === 'p:' + d.Owner);
+}
+function delRow(d) {
+  var last = (d['Last Update / Notes'] || '').split('\n').pop();
+  var h = '<div class="item"><div class="t">' + esc(d.Task) + '</div><div class="row" style="margin:4px 0"><span class="badge">' + esc(d.unassigned ? 'No owner' : d.Owner) + '</span>' +
+    (isStuck(d) ? '<span class="badge red">Stuck</span>' : d.Status === 'In Progress' ? '<span class="badge amber">Working</span>' : '') +
+    (isLate(d) ? '<span class="badge red">' + d.overdueDays + 'd late</span>' : '') +
+    (d['Follow-Up Date'] ? '<span class="badge">' + esc(nice(d['Follow-Up Date'])) + '</span>' : '') +
+    (!d.unassigned && !d['Sent Via'] ? '<span class="badge amber">Not told yet</span>' : '') + '</div>' +
+    (last ? '<div class="tiny" style="margin-bottom:6px">' + esc(last) + '</div>' : '') + '<div class="row">';
+  if (d.unassigned) {
+    if (d.suggestedOwner) h += '<button class="sm pri" data-act="assign" data-id="' + esc(d.ID) + '" data-v="' + esc(d.suggestedOwner) + '">Give to ' + esc(d.suggestedOwner) + '</button>';
+    h += '<button class="sm pri" data-act="assignPick" data-id="' + esc(d.ID) + '">Choose person</button>';
+  } else h += sendButtons(d) + '<button class="sm" data-act="assignPick" data-id="' + esc(d.ID) + '">Reassign</button>';
+  return h + '<button class="sm ok" data-act="delDone" data-id="' + esc(d.ID) + '">Done</button>' +
+    '<label class="tiny">Date <input type="date" class="chip" style="width:auto" data-act="delDue" data-id="' + esc(d.ID) + '" value="' + esc(day(d['Follow-Up Date'])) + '"></label></div></div>';
+}
+function teamView() {
+  if (!S) return loading();
+  var open = delOpen();
+  var count = function (f) { return open.filter(function (d) { return teamMatch(d, f); }).length; };
+  var h = '<div class="tiles">' + [['all', 'Open'], ['late', 'Late'], ['stuck', 'Stuck'], ['none', 'No owner']].map(function (t) {
+    var n = count(t[0]);
+    return '<button class="tile' + (teamFilter === t[0] ? ' on' : '') + '" data-act="tf" data-v="' + t[0] + '"><b class="' + (n && t[0] !== 'all' ? 'hot' : '') + '">' + n + '</b>' + t[1] + '</button>';
+  }).join('') + '</div>';
+  var names = []; open.forEach(function (d) { if (!d.unassigned && names.indexOf(d.Owner) < 0) names.push(d.Owner); });
+  if (names.length) h += '<div class="chips">' + names.map(function (n) { return chip(n + ' ' + count('p:' + n), teamFilter === 'p:' + n, 'tf', 'p:' + n); }).join('') + '</div>';
+  var nud = (S.nudges || []).filter(function (n) { return n.hasPhone && (teamFilter === 'late' || teamFilter === 'p:' + n.owner); });
+  if (nud.length) h += '<div class="card"><h3>Chase on WhatsApp</h3>' + nud.map(function (n) {
+    return '<div class="item row sp"><span>' + esc(n.owner) + ' · ' + n.count + ' late</span><button class="wa sm" data-act="nudge" data-v="' + esc(n.owner) + '">Send reminder</button></div>'; }).join('') + '</div>';
+  if (teamFilter === 'all' && S.staffUpdates && S.staffUpdates.length) h += '<div class="card"><h3>Latest replies</h3>' + S.staffUpdates.slice(0, 5).map(function (u) {
+    return '<div class="item"><span class="badge ' + (u.status === 'Done' ? 'green' : u.flag ? 'red' : 'amber') + '">' + esc(u.flag ? 'Stuck' : u.status) + '</span> ' + esc(u.owner) + ': ' + esc(u.task) + '</div>'; }).join('') + '</div>';
+  var rows = open.filter(function (d) { return teamMatch(d, teamFilter); });
+  rows.sort(function (a, b) { return isStuck(b) - isStuck(a) || b.overdueDays - a.overdueDays || a.unassigned - b.unassigned; });
+  h += '<div class="card">' + (rows.length ? rows.map(delRow).join('') : '<div class="mute">Nothing here.</div>') + '</div>';
+  h += '<div class="tiny center">' + ((S.del || []).length - open.length) + ' delegated items completed</div>';
   return h;
 }
 
 /* ----- More ----- */
 function moreView() {
-  if (!S) return '<div class="card center mute">Loading…</div>';
+  if (!S) return loading();
   var set = S.settings || {};
-  var h = '<div class="card"><h3>Team contacts</h3><div class="tiny">Add the WhatsApp number and "handles" (the functions they own, e.g. Plant; Procurement). Unassigned items then suggest the right person.</div>' +
-    S.people.filter(function (p) { return p.Type !== 'AI Agent' && p.Name !== 'Yash'; }).map(function (p) {
-      return '<div class="item row sp"><div><b>' + esc(p.Name) + '</b><div class="tiny">' + esc(p.Role) + '</div><div class="tiny">' + (p.WhatsApp ? '📱 ' + esc(p.WhatsApp) : '<span style="color:var(--bad)">no number</span>') + (p.Handles ? ' · ' + esc(p.Handles) : '') + '</div></div><button class="sm" data-act="editPerson" data-v="' + esc(p.Name) + '">Edit</button></div>'; }).join('') + '</div>';
-  var rec = S.rec || [];
-  h += '<div class="card"><h3>Checklists</h3>' + rec.map(function (r) {
+  var h = '<div class="card"><h3>Team contacts</h3>' + people().map(function (p) {
+      return '<div class="item row sp"><div><b>' + esc(p.Name) + '</b><div class="tiny">' + (p.WhatsApp ? '📱 ' + esc(p.WhatsApp) : '<span style="color:var(--bad)">no number</span>') + (p.Handles ? ' · ' + esc(p.Handles) : '') + '</div></div><button class="sm" data-act="editPerson" data-v="' + esc(p.Name) + '">Edit</button></div>'; }).join('') + '</div>';
+  h += '<div class="card"><h3>Checklists</h3>' + (S.rec || []).map(function (r) {
     return '<div class="item row sp"><div style="flex:1"><div class="t">' + esc(r['Checklist Item']) + '</div><div class="tiny">' + esc(r.Frequency) + ' · ' + esc(r.Owner) + '</div></div>' +
       '<button class="sm ' + (r.Status === 'Done' ? 'ok' : '') + '" data-act="recToggle" data-id="' + esc(r.ID) + '" data-v="' + (r.Status === 'Done' ? 'Pending' : 'Done') + '">' + (r.Status === 'Done' ? '✓ Done' : 'Mark done') + '</button></div>'; }).join('') + '</div>';
-  h += '<div class="card"><h3>Settings</h3>' +
-    '<div class="field"><label>Gemini API key ' + (set.hasKey ? '(saved ✓)' : '(not set)') + '</label><input id="keyIn" type="password" placeholder="Paste key to save / replace" autocomplete="off"><div class="row" style="margin-top:6px"><button class="sm pri" data-act="saveKey">Save key</button></div></div>' +
-    '<div class="chips"><button class="chip' + (set.yashDigest ? ' on' : '') + '" data-act="toggle" data-v="YASH_DIGEST" data-on="' + (set.yashDigest ? 1 : 0) + '">8 AM digest to me</button>' +
-    '<button class="chip' + (set.notifyStuck ? ' on' : '') + '" data-act="toggle" data-v="NOTIFY_STUCK" data-on="' + (set.notifyStuck ? 1 : 0) + '">Email me when stuck</button>' +
-    '<button class="chip' + (set.staffDigest ? ' on' : '') + '" data-act="toggle" data-v="STAFF_DIGEST" data-on="' + (set.staffDigest ? 1 : 0) + '">8 AM digest to staff</button></div>' +
-    '<div class="tiny">Staff digest sends email to your team every morning. Keep it off until you want it.</div>' +
-    '<div class="hr"></div><div class="tiny">Model: ' + esc(set.model) + ' · Backend v' + esc(S.version) + '</div>' +
+  h += '<div class="card"><h3>Briefing</h3><div class="brief">' + esc(briefText) + '</div><div class="row" style="margin-top:8px"><button class="sm" data-act="brief">Get briefing</button><button class="sm" data-act="speak">🔊 Read aloud</button></div></div>';
+  h += '<div class="card"><h3>Settings</h3><div class="chips">' +
+    [['YASH_DIGEST', '8 AM digest to me', set.yashDigest], ['NOTIFY_STUCK', 'Email me when stuck', set.notifyStuck], ['STAFF_DIGEST', '8 AM digest to staff', set.staffDigest]].map(function (x) {
+      return chip(x[1], x[2], 'toggle', x[0], ' data-on="' + (x[2] ? 1 : 0) + '"'); }).join('') + '</div>' +
+    '<div class="tiny">Staff digest emails your team every morning. Keep it off until you want it.</div>' +
+    '<div class="hr"></div><div class="tiny">Backend v' + esc(S.version) + '</div>' +
     '<div class="row" style="margin-top:8px"><button class="sm" data-act="reload">Reload app</button><button class="sm bad" data-act="disconnect">Disconnect</button></div></div>';
   return h;
 }
@@ -349,177 +312,81 @@ function pickPerson(id, title, mode) {
     return '<button class="chip" data-act="' + mode + '" data-id="' + esc(id) + '" data-v="' + esc(p.Name) + '">' + esc(p.Name) + '</button>'; }).join('') + '</div><button data-act="closeSheet" style="margin-top:10px">Cancel</button>');
 }
 
-/* ---------- voice recorder ---------- */
-var rc = null;
-function startRec() {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { cap.err = 'This browser cannot record. Use Safari on iPhone, or type below.'; render(); return; }
-  navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).then(function (stream) {
-    var AC = window.AudioContext || window.webkitAudioContext;
-    var ctx = new AC();
-    var src = ctx.createMediaStreamSource(stream);
-    var proc = ctx.createScriptProcessor(4096, 1, 1);
-    var mute = ctx.createGain(); mute.gain.value = 0;
-    var chunks = [];
-    proc.onaudioprocess = function (e) { chunks.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
-    src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
-    var t0 = Date.now();
-    var timer = setInterval(function () {
-      var s = Math.floor((Date.now() - t0) / 1000); var el = $('recT'); if (el) el.textContent = s;
-      if (s >= 90) stopRec();
-    }, 500);
-    rc = { stream: stream, ctx: ctx, proc: proc, src: src, mute: mute, chunks: chunks, rate: ctx.sampleRate, timer: timer };
-    cap.phase = 'recording'; cap.err = ''; render();
-  }).catch(function () { cap.err = 'Microphone permission was blocked. Allow it in Settings > Safari > Microphone, or type below.'; cap.phase = 'idle'; render(); });
-}
-function stopRec() {
-  if (!rc) return;
-  var r = rc; rc = null; clearInterval(r.timer);
-  try { r.proc.disconnect(); r.src.disconnect(); r.mute.disconnect(); r.stream.getTracks().forEach(function (t) { t.stop(); }); r.ctx.close(); } catch (e) { /* ignore */ }
-  var n = 0; r.chunks.forEach(function (c) { n += c.length; });
-  if (n < r.rate * 0.6) { cap.phase = 'idle'; cap.err = 'Too short. Hold the phone close and try again.'; render(); return; }
-  var all = new Float32Array(n), o = 0; r.chunks.forEach(function (c) { all.set(c, o); o += c.length; });
-  var b64 = wavBase64(downsample(all, r.rate, 16000), 16000);
-  cap.phase = 'parsing'; render();
-  api('parse_voice', { audio: b64, mime: 'audio/wav' }).then(gotParsed).catch(function (e) { cap.phase = 'idle'; cap.err = e.message; render(); });
-}
-function downsample(buf, from, to) {
-  if (from === to) return buf;
-  var ratio = from / to, len = Math.floor(buf.length / ratio), out = new Float32Array(len);
-  for (var i = 0; i < len; i++) {
-    var a = Math.floor(i * ratio), b = Math.min(buf.length, Math.floor((i + 1) * ratio)), s = 0, c = 0;
-    for (var j = a; j < b; j++) { s += buf[j]; c++; }
-    out[i] = c ? s / c : 0;
-  }
-  return out;
-}
-function wavBase64(samples, rate) {
-  var n = samples.length, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
-  function w(o, s) { for (var i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); }
-  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
-  for (var i = 0; i < n; i++) { var x = Math.max(-1, Math.min(1, samples[i])); v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true); }
-  var bytes = new Uint8Array(buf), bin = '';
-  for (var k = 0; k < bytes.length; k += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(k, k + 0x8000));
-  return btoa(bin);
-}
-function gotParsed(j) {
-  cap.inboxId = j.inboxId; cap.transcript = j.transcript; capQs = j.questions || [];
-  cap.tasks = (j.tasks || []).map(function (t) {
-    if (capOwner !== 'Yash') { t.owner = capOwner; t.ownerSpoken = ''; t.needsReview = false; }
-    return t;
+/* ---------- saving a new task ---------- */
+function keepDraft() { lsSet('cos_draft', JSON.stringify(draft)); }
+function save() {
+  if (saving) return;
+  draft.text = (($('typed') || {}).value || '').trim();
+  if (!draft.text) { toast('Type the task first', true); return; }
+  var today = localToday();
+  var task = { task: draft.text.slice(0, 500), owner: draft.owner, dueDate: draft.due, bucket: draft.bucket, area: draft.area,
+    markToday: draft.owner === 'Yash' && draft.due === today, notes: draft.text.length > 500 ? draft.text.slice(500, 1000) : '', recurring: '', source: 'Phone App' };
+  saving = true; saveErr = ''; saved = null; keepDraft(); render();
+  api('commit', { inboxId: '', tasks: [task] }).then(function (j) {
+    saved = j.created; saving = false; draft = newDraft(draft.owner); lsDel('cos_draft');
+    if ($('typed')) $('typed').value = '';
+    render(); window.scrollTo(0, 0); return refresh(true);
+  }).catch(function (e) {
+    saving = false; var m = e.message || String(e);
+    saveErr = /Failed to fetch|Load failed|NetworkError/i.test(m) ? 'no connection. Check the Delegated or My tasks list before saving again.' : m;
+    render();
   });
-  if (!cap.tasks.length) { cap.phase = 'idle'; cap.err = 'I could not find a task in that. Add a few more words and try again.'; typedKeep = capText; }
-  else cap.phase = 'review';
-  refresh(true); render();
-}
-function callParse(t) {
-  var go = function () { return api('parse_text', { text: t, owner: capOwner === 'Yash' ? '' : capOwner }); };
-  go().catch(function (e) { if (/Failed to fetch|Load failed|NetworkError/i.test(e.message || '')) return go(); throw e; })
-    .then(gotParsed)
-    .catch(function (e) {
-      var m = e.message || String(e);
-      cap.phase = 'idle'; typedKeep = capText;
-      cap.err = /Failed to fetch|Load failed|NetworkError/i.test(m) ? 'Could not reach your backend. Check internet, then try again.' : m;
-      render();
-    });
-}
-function dictate() {
-  if (dictOn && sr) { sr.stop(); return; }
-  if (!SR) { toast('Voice typing is not available here. Use the mic on your keyboard.', true); return; }
-  var ta = $('typed'); dictBase = ta ? ta.value.trim() : ''; if (dictBase) dictBase += ' ';
-  var fin = '';
-  sr = new SR(); sr.lang = capLang; sr.continuous = true; sr.interimResults = true;
-  sr.onresult = function (e) {
-    var interim = '';
-    for (var i = e.resultIndex; i < e.results.length; i++) { var r = e.results[i]; if (r.isFinal) fin += r[0].transcript + ' '; else interim += r[0].transcript; }
-    var t = $('typed'); if (t) { t.value = dictBase + fin + interim; typedKeep = t.value; }
-  };
-  sr.onerror = function (e) { toast(e.error === 'not-allowed' ? 'Microphone is blocked. Allow it in Chrome site settings.' : 'Voice typing error: ' + e.error, true); };
-  sr.onend = function () { dictOn = false; render(); };
-  try { sr.start(); dictOn = true; render(); } catch (e) { toast('Could not start voice typing', true); }
 }
 
 /* ---------- actions ---------- */
-function findDel(id) { return (S.del || []).filter(function (d) { return d.ID === id; })[0]; }
+function findDel(id) { return ((S && S.del) || []).concat(saved || []).filter(function (d) { return d.ID === id; })[0]; }
 function patchDel(item) { if (!item) return; S.del = S.del.map(function (d) { return d.ID === item.ID ? item : d; }); }
 function openUrl(u) { var a = document.createElement('a'); a.href = u; a.target = '_blank'; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove(); }
 function copyText(t) {
   if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(t);
   var ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e) { /* ignore */ } ta.remove(); return Promise.resolve();
 }
-function sendWa(id, createdItem) {
-  var d = createdItem || findDel(id);
+function sendWa(id) {
+  var d = findDel(id);
   if (!d || !d.waUrl) { toast('No WhatsApp number for ' + (d ? d.Owner : 'this person'), true); return; }
   openUrl(d.waUrl);
-  api('mark_sent', { id: id, via: 'WhatsApp' }).then(function () { if (d) d['Sent Via'] = 'WhatsApp'; if (tab !== 'capture') refresh(true); });
+  api('mark_sent', { id: id, via: 'WhatsApp' }).then(function () { d['Sent Via'] = 'WhatsApp'; if (tab !== 'capture') refresh(true); });
 }
+function act(action, body, ok) { return run(function () { return api(action, body).then(function () { return refresh(true); }); }, ok); }
 
 var ACTIONS = {
-  tab: function (el) { tab = el.dataset.v; closeSheet(); render(); if (tab === 'today' && !briefText) doBrief(); if (CFG && tab !== 'capture') refresh(true); },
+  tab: function (el) { if ($('typed')) { draft.text = $('typed').value; keepDraft(); } tab = el.dataset.v; saved = null; closeSheet(); render(); window.scrollTo(0, 0); if (CFG) refresh(true); },
   connect: function () {
     try { saveCfg(decodeCode($('codeIn').value)); } catch (e) { toast('That code is not valid', true); return; }
     refresh().then(function () { if (S) toast('Connected'); });
   },
-  mic: function () { if (cap.phase === 'recording') stopRec(); else if (cap.phase !== 'parsing') startRec(); },
-  setCapOwner: function (el) { capOwner = el.value; },
-  setLang: function (el) { capLang = el.dataset.v; if (dictOn && sr) sr.stop(); else render(); },
-  dictate: function () { dictate(); },
-  parseText: function () {
-    var t = (($('typed') || {}).value || '').trim(); if (!t) { toast('Say or type something first', true); return; }
-    if (dictOn && sr) sr.stop();
-    capText = t; capQs = []; cap.phase = 'parsing'; cap.err = ''; typedKeep = t; render(); callParse(t);
-  },
-  answerQs: function () {
-    var pairs = capQs.map(function (q, i) { var a = (($('qa' + i) || {}).value || '').trim(); return a ? q + ' -> ' + a : ''; }).filter(Boolean);
-    if (!pairs.length) { toast('Type an answer first, or edit the text below', true); return; }
-    capText = capText + '\nClarifications: ' + pairs.join(' | '); capQs = []; cap.phase = 'parsing'; render(); callParse(capText);
-  },
-  capReset: function () { typedKeep = ''; capQs = []; capText = ''; cap = { phase: 'idle', transcript: '', tasks: [], inboxId: '', created: [], err: '' }; render(); },
-  resume: function (el) {
+  who: function (el) { draft.owner = el.dataset.v; keepDraft(); render(); },
+  due: function (el) { draft.due = el.dataset.v; keepDraft(); render(); },
+  moreOpts: function () { draft.more = true; render(); },
+  save: function () { save(); },
+  useNote: function (el) {
     var x = (S.inbox || []).filter(function (i) { return i.id === el.dataset.v; })[0]; if (!x) return;
-    cap = { phase: 'review', transcript: x.transcript, tasks: x.tasks, inboxId: x.id, created: [], err: '' }; render();
+    draft.text = x.transcript || ''; if ($('typed')) $('typed').value = draft.text; keepDraft(); render(); window.scrollTo(0, 0);
   },
-  discardInbox: function (el) { run(function () { return api('discard_inbox', { id: el.dataset.v }).then(function () { return refresh(true); }); }); },
-  setOwner: function (el) { var t = cap.tasks[+el.dataset.i]; t.owner = el.dataset.v; t.ownerSpoken = ''; t.needsReview = false; render(); },
-  setDue: function (el) { cap.tasks[+el.dataset.i].dueDate = el.dataset.v; render(); },
-  toggleToday: function (el) { var t = cap.tasks[+el.dataset.i]; t.markToday = !t.markToday; render(); },
-  dropTask: function (el) { cap.tasks.splice(+el.dataset.i, 1); if (!cap.tasks.length) cap.phase = 'idle'; render(); },
-  commit: function () {
-    run(function () {
-      return api('commit', { inboxId: cap.inboxId, tasks: cap.tasks.map(function (t) { return Object.assign({}, t, { source: 'Voice App' }); }) }).then(function (j) {
-        cap.created = j.created; cap.phase = 'saved'; return refresh(true);
-      });
-    }, 'Saved');
-  },
-  wa: function (el) {
-    var d = cap.phase === 'saved' ? cap.created.filter(function (c) { return c.ID === el.dataset.id; })[0] : null;
-    sendWa(el.dataset.id, d);
-  },
+  discardInbox: function (el) { act('discard_inbox', { id: el.dataset.v }); },
+  wa: function (el) { sendWa(el.dataset.id); },
   needPhone: function (el) { toast('Add ' + el.dataset.v + "'s WhatsApp number in More > Team contacts", true); },
   email: function (el) { run(function () { return api('send_email', { id: el.dataset.id, mode: 'task' }).then(function (j) { return refresh(true).then(function () { toast('Emailed ' + j.email); }); }); }); },
-  copyLink: function (el) {
-    var d = (cap.phase === 'saved' ? cap.created.filter(function (c) { return c.ID === el.dataset.id; })[0] : null) || findDel(el.dataset.id);
-    copyText(d.staffUrl).then(function () { toast('Link copied'); });
-  },
+  copyLink: function (el) { var d = findDel(el.dataset.id); copyText(d.staffUrl).then(function () { toast('Link copied'); }); },
   nudge: function (el) { var n = (S.nudges || []).filter(function (x) { return x.owner === el.dataset.v; })[0]; if (n && n.waUrl) openUrl(n.waUrl); },
-  ceoDone: function (el) { run(function () { return api('ceo_update', { id: el.dataset.id, status: 'Done' }).then(function () { return refresh(true); }); }, 'Done'); },
-  ceoToday: function (el) { run(function () { return api('ceo_update', { id: el.dataset.id, status: 'Today' }).then(function () { return refresh(true); }); }, 'Locked for today'); },
-  ceoUnlock: function (el) { run(function () { return api('ceo_update', { id: el.dataset.id, status: 'Open', plannedDate: '' }).then(function () { return refresh(true); }); }); },
+  ceoDone: function (el) { act('ceo_update', { id: el.dataset.id, status: 'Done' }, 'Done'); },
+  ceoToday: function (el) { act('ceo_update', { id: el.dataset.id, status: 'Today' }, 'Added to today'); },
+  ceoUnlock: function (el) { act('ceo_update', { id: el.dataset.id, status: 'Open', plannedDate: '' }); },
   delegatePick: function (el) { pickPerson(el.dataset.id, 'Delegate to', 'delegate'); },
   delegate: function (el) {
     closeSheet();
     run(function () { return api('delegate_ceo', { id: el.dataset.id, owner: el.dataset.v }).then(function (j) {
-      return refresh(true).then(function () { var d = j.created[0]; tab = 'team'; teamFilter = d.Owner; render(); toast('Delegated as ' + d.ID + '. Tap WhatsApp to send.'); }); }); });
+      return refresh(true).then(function () { var d = j.created[0]; tab = 'team'; teamFilter = 'p:' + d.Owner; render(); toast('Delegated. Tap WhatsApp to tell them.'); }); }); });
   },
   assignPick: function (el) { pickPerson(el.dataset.id, 'Give to', 'assign'); },
   assign: function (el) {
     closeSheet();
     run(function () { return api('del_update', { id: el.dataset.id, owner: el.dataset.v }).then(function (j) { patchDel(j.item); render(); }); }, 'Assigned');
   },
-  delDone: function (el) { run(function () { return api('del_update', { id: el.dataset.id, status: 'Done' }).then(function () { return refresh(true); }); }, 'Closed'); },
+  delDone: function (el) { act('del_update', { id: el.dataset.id, status: 'Done' }, 'Closed'); },
   tf: function (el) { teamFilter = el.dataset.v; render(); },
-  qf: function (el) { qFilter = el.dataset.v; render(); },
-  brief: function () { doBrief(); },
+  qf: function (el) { myFilter = el.dataset.v; render(); },
+  brief: function () { api('briefing').then(function (j) { briefText = j.briefing.text; render(); }).catch(function (e) { toast(e.message, true); }); },
   speak: function () {
     var t = briefText; if (!t || !window.speechSynthesis) { toast('Nothing to read', true); return; }
     window.speechSynthesis.cancel(); var u = new SpeechSynthesisUtterance(t); u.lang = 'en-IN'; window.speechSynthesis.speak(u);
@@ -533,48 +400,33 @@ var ACTIONS = {
       '<div class="row"><button class="pri" data-act="savePerson" data-v="' + esc(p.Name) + '">Save</button><button data-act="closeSheet">Cancel</button></div>');
   },
   savePerson: function (el) {
-    var name = el.dataset.v, wa = $('pWa').value, em = $('pEm').value, ha = $('pHa').value;
-    closeSheet();
-    run(function () { return api('owner_update', { name: name, whatsapp: wa, email: em, handles: ha }).then(function () { return refresh(true); }); }, 'Saved');
+    var body = { name: el.dataset.v, whatsapp: $('pWa').value, email: $('pEm').value, handles: $('pHa').value };
+    closeSheet(); act('owner_update', body, 'Saved');
   },
-  recToggle: function (el) { run(function () { return api('rec_update', { id: el.dataset.id, status: el.dataset.v }).then(function () { return refresh(true); }); }); },
-  saveKey: function () {
-    var k = ($('keyIn').value || '').trim();
-    if (!k) { toast('Paste the Gemini key first', true); return; }
-    toast('Saving key…');
-    api('set_key', { key: k }).then(function (r) {
-      if (!r || !r.configured) throw new Error('Server did not save the key. Reload the app and try again.');
-      return api('ping');
-    }).then(function (p) {
-      if (!p || !p.hasKey) throw new Error('Key not confirmed by server. Check the Apps Script deployment is the latest version.');
-      toast('Key saved and confirmed \u2713'); return refresh(true);
-    }).catch(function (e) { toast(e.message || String(e), true); });
-  },
-  toggle: function (el) { run(function () { return api('set_setting', { key: el.dataset.v, value: el.dataset.on === '1' ? 'FALSE' : 'TRUE' }).then(function () { return refresh(true); }); }); },
+  recToggle: function (el) { act('rec_update', { id: el.dataset.id, status: el.dataset.v }); },
+  toggle: function (el) { act('set_setting', { key: el.dataset.v, value: el.dataset.on === '1' ? 'FALSE' : 'TRUE' }); },
   reload: function () { location.reload(); },
   disconnect: function () { if (confirm('Disconnect this phone? Your data stays in the Sheet.')) { lsDel('cos_cfg'); lsDel('cos_state'); CFG = null; S = null; render(); } },
   closeSheet: function () { closeSheet(); }
 };
-function doBrief() { return api('briefing').then(function (j) { briefText = j.briefing.text; render(); }).catch(function (e) { toast(e.message, true); }); }
 
 /* one delegated listener for everything (no inline JS strings, so apostrophes can never break a button) */
 document.addEventListener('click', function (e) {
   var el = e.target.closest('[data-act]'); if (!el) return;
-  var act = el.dataset.act;
-  if (act === 'closeSheet' && e.target !== el && !e.target.closest('button[data-act="closeSheet"]')) return;
+  var a = el.dataset.act;
+  if (a === 'closeSheet' && e.target !== el && !e.target.closest('button[data-act="closeSheet"]')) return;
   if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.tagName === 'INPUT') return;
-  if (ACTIONS[act]) ACTIONS[act](el, e);
+  if (ACTIONS[a]) ACTIONS[a](el, e);
 });
 document.addEventListener('change', function (e) {
   var el = e.target; if (!el.dataset || !el.dataset.act) return;
-  var i = +el.dataset.i;
-  if (el.dataset.act === 'pickDate') { cap.tasks[i].dueDate = el.value; render(); }
-  else if (el.dataset.act === 'setBucket') cap.tasks[i].bucket = el.value;
-  else if (el.dataset.act === 'setArea') cap.tasks[i].area = el.value;
-  else if (el.dataset.act === 'setCapOwner') capOwner = el.value;
-  else if (el.dataset.act === 'editTask') { cap.tasks[i].task = el.value; render(); }
+  var a = el.dataset.act;
+  if (a === 'pickDate') { draft.due = el.value; keepDraft(); render(); }
+  else if (a === 'setBucket') { draft.bucket = el.value; keepDraft(); }
+  else if (a === 'setArea') { draft.area = el.value; keepDraft(); }
+  else if (a === 'delDue' && el.value) act('del_update', { id: el.dataset.id, due: el.value }, 'Date set');
 });
-document.addEventListener('input', function (e) { var el = e.target; if (el.dataset && el.dataset.act === 'editTask') cap.tasks[+el.dataset.i].task = el.value; });
+document.addEventListener('input', function (e) { if (e.target.id === 'typed') { draft.text = e.target.value; keepDraft(); } });
 
 /* ---------- boot ---------- */
 function boot() {
@@ -583,13 +435,15 @@ function boot() {
   if (m) {
     try { saveCfg(decodeCode(m[1])); history.replaceState(null, '', location.pathname + location.search); } catch (e) { toast('Setup link is damaged', true); }
   }
-  if (/[?&]rec=1/.test(location.search)) tab = 'capture';
+  try { var d = JSON.parse(lsGet('cos_draft') || 'null'); if (d) { draft = d; } } catch (e) { /* ignore */ }
   try { var cached = JSON.parse(lsGet('cos_state') || 'null'); if (cached) S = cached; } catch (e) { /* ignore */ }
   render();
   if (CFG) refresh(true).then(function () { if (!S) toast('Cannot reach the server. Check internet.', true); });
+  /* refresh the lists when you come back to the app */
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && CFG) refresh(true); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () { /* optional */ });
 }
-window.__cos = { ACTIONS: ACTIONS, api: api, state: function () { return { S: S, cap: cap, CFG: CFG, tab: tab }; }, addDays: addDays, wavBase64: wavBase64, downsample: downsample };
+window.__cos = { ACTIONS: ACTIONS, api: api, state: function () { return { S: S, draft: draft, CFG: CFG, tab: tab }; }, addDays: addDays };
 boot();
 })();
 </script>
