@@ -1,5 +1,5 @@
 // Caches the app shell so it opens instantly. API calls are never cached.
-const V = 'cos-v7';
+const V = 'cos-v8';
 const SHELL = ['./', './index.html', './manifest.json', './icon-180.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
