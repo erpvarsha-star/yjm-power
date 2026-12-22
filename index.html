@@ -96,8 +96,7 @@ var CFG = null; var S = null; var tab = 'capture'; var busy = false;
 var AREAS = ['Varsha', 'EO / AIFI', 'Property / Legal', 'Personal / Finance', 'Personal / Home', 'Travel / Claims', 'AI Implementation'];
 var BUCKETS = ['Quick Win', 'Big / Important', 'Someday'];
 var typedKeep = '', briefText = '';
-var capOwner = 'Yash', capLang = 'en-IN', capText = '';
-var SR = window.SpeechRecognition || window.webkitSpeechRecognition, sr = null, dictOn = false, dictBase = '';
+var capOwner = 'Yash', capText = '';
 var cap = { phase: 'idle', transcript: '', tasks: [], inboxId: '', created: [], err: '' };
 
 function loadCfg() { try { return JSON.parse(lsGet('cos_cfg') || 'null'); } catch (e) { return null; } }
@@ -222,9 +221,7 @@ function captureView() {
   h += '<div class="card"><h3>New task</h3>' +
     '<div class="field"><label>Who is it for?</label><select id="ownerSel" data-act="setCapOwner">' + names.map(function (n) {
       return '<option value="' + esc(n) + '"' + (capOwner === n ? ' selected' : '') + '>' + (n === 'Yash' ? 'Me (Yash)' : esc(n)) + '</option>'; }).join('') + '</select></div>' +
-    '<div class="row" style="margin:10px 0;align-items:center"><button class="mic' + (dictOn ? ' rec' : '') + '" data-act="dictate" style="width:64px;height:64px;font-size:26px;flex:none">' + (dictOn ? '⏹' : '🎙') + '</button>' +
-    '<div class="chips"><button class="chip' + (capLang === 'en-IN' ? ' on' : '') + '" data-act="setLang" data-v="en-IN">English</button><button class="chip' + (capLang === 'hi-IN' ? ' on' : '') + '" data-act="setLang" data-v="hi-IN">हिंदी</button></div></div>' +
-    '<div class="mute">' + (dictOn ? 'Listening… speak, then pause' : 'Tap the mic and speak, or type. Tap again to add more.') + '</div>';
+    '<div class="mute" style="margin-top:8px">Type, or use the mic on your keyboard.</div>';
   if (cap.err) h += '<div style="color:var(--bad);margin:8px 0">' + esc(cap.err) + '</div>';
   h += '<div class="field"><textarea id="typed" placeholder="e.g. dispatch report bhejna, kal shaam tak"></textarea></div>' +
     '<button class="pri" data-act="reviewText" style="width:100%">Check and save</button></div>';
@@ -345,24 +342,9 @@ function pickPerson(id, title, mode) {
     return '<button class="chip" data-act="' + mode + '" data-id="' + esc(id) + '" data-v="' + esc(p.Name) + '">' + esc(p.Name) + '</button>'; }).join('') + '</div><button data-act="closeSheet" style="margin-top:10px">Cancel</button>');
 }
 
-/* ---------- voice typing (phone's speech-to-text, no AI step) ---------- */
+/* ---------- new task from typed text ---------- */
 function draftTask(text) {
   return { task: text.slice(0, 500), owner: capOwner, ownerSpoken: '', dueDate: '', bucket: 'Quick Win', area: 'Varsha', markToday: false, notes: '', recurring: '', needsReview: false };
-}
-function dictate() {
-  if (dictOn && sr) { sr.stop(); return; }
-  if (!SR) { toast('Voice typing is not available here. Use the mic on your keyboard.', true); return; }
-  var ta = $('typed'); dictBase = ta ? ta.value.trim() : ''; if (dictBase) dictBase += ' ';
-  /* one phrase per tap: Android Chrome repeats words in continuous mode */
-  sr = new SR(); sr.lang = capLang; sr.continuous = false; sr.interimResults = true;
-  sr.onresult = function (e) {
-    var said = '';
-    for (var i = 0; i < e.results.length; i++) said += e.results[i][0].transcript;
-    var t = $('typed'); typedKeep = dictBase + said; if (t) t.value = typedKeep;
-  };
-  sr.onerror = function (e) { toast(e.error === 'not-allowed' ? 'Microphone is blocked. Allow it in Chrome site settings.' : 'Voice typing error: ' + e.error, true); };
-  sr.onend = function () { dictOn = false; render(); };
-  try { sr.start(); dictOn = true; render(); } catch (e) { toast('Could not start voice typing', true); }
 }
 
 /* ---------- actions ---------- */
@@ -387,11 +369,8 @@ var ACTIONS = {
     refresh().then(function () { if (S) toast('Connected'); });
   },
   setCapOwner: function (el) { capOwner = el.value; },
-  setLang: function (el) { capLang = el.dataset.v; if (dictOn && sr) sr.stop(); else render(); },
-  dictate: function () { dictate(); },
   reviewText: function () {
     var t = (($('typed') || {}).value || '').trim(); if (!t) { toast('Say or type something first', true); return; }
-    if (dictOn && sr) sr.stop();
     capText = t; typedKeep = t; cap = { phase: 'review', transcript: t, tasks: [draftTask(t)], inboxId: '', created: [], err: '' }; render();
   },
   capReset: function () { typedKeep = ''; capText = ''; cap = { phase: 'idle', transcript: '', tasks: [], inboxId: '', created: [], err: '' }; render(); },
