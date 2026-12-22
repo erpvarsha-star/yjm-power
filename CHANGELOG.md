@@ -1,6 +1,10 @@
 # Changelog
 
 ## 22 Dec 2026
+- One task page per person: messages now link to all of that person's open tasks (script 4.3).
+- Optional email to the person when a task is given, off by default (script 4.3).
+- The app points staff links at the address that works without a Google sign-in.
+- More > Team contacts: Copy task page (script 4.3).
 - Delegated tasks show the day they were given. Reassigning sets that day again (script 4.2).
 - Edit a task's text and delete a wrong task from the phone (needs script 4.2). Delete marks the row Dropped and copies it to Dropped & Archive.
 - Script emails now say YJM ACTION (script 4.2).

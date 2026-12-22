@@ -1,6 +1,6 @@
 # Pending
 
-Updated 22 Dec 2026. **Waiting for you:** deploy script 4.2. Until then the Edit button stays hidden.
+Updated 22 Dec 2026. **Waiting for you:** deploy script 4.3. Until then Edit, task pages and auto email stay hidden.
 
 ## A. Your actions (data, no code)
 1. Delegated > No owner: give each task to a person. Most have none.
@@ -14,7 +14,9 @@ Updated 22 Dec 2026. **Waiting for you:** deploy script 4.2. Until then the Edit
 2. Items dropped from the Sheet as "already in Google Tasks" are tracked only there.
    Bring them back into the Sheet?
 3. Adopt or drop the CEOITBOX delegation system?
-4. WhatsApp Business API (automatic messages): Phase 2. Check cost first.
+4. WhatsApp Business API: approved in principle. Needs a Meta business account, a phone number for
+   the API (not one you still want to use in the WhatsApp app), a payment method and an approved
+   Utility template. The automatic send is built after that, so it can be tested for real.
 
 ## C. Additions suggested (not built)
 | Addition | Why | Needs script deploy |

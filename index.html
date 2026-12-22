@@ -139,8 +139,16 @@ function run(fn, okMsg) {
     .then(function (r) { busy = false; return r; });
 }
 function refresh(quiet) {
-  return api('state').then(function (j) { S = j.state; lsSet('cos_state', JSON.stringify(S)); render(); })
+  return api('state').then(function (j) { S = j.state; lsSet('cos_state', JSON.stringify(S)); render(); return fixStaffLinks(); })
     .catch(function (e) { if (!quiet) toast(e.message, true); });
+}
+/* This phone reaches the script without a Google sign-in, so staff links must use the same address. */
+var linksFixed = false;
+function fixStaffLinks() {
+  var used = S.settings && S.settings.execUrl;
+  if (linksFixed || !CFG || !used || used === CFG.u || !/\/exec$/.test(CFG.u)) return;
+  linksFixed = true;
+  return api('set_setting', { key: 'WEBAPP_URL', value: CFG.u }).then(function () { return refresh(true); });
 }
 
 /* ---------- derived ---------- */
@@ -190,7 +198,7 @@ function captureView() {
   var h = '';
   if (saved) {
     h += '<div class="card" style="border-color:var(--ok)"><h3 style="color:var(--ok)">Saved ✓</h3>' + saved.map(function (c) {
-      if (c.type === 'DEL') return '<div class="item"><div class="t">' + esc(c.Task) + '</div><div class="tiny" style="margin:4px 0">' + esc(c.ID) + ' → ' + esc(c.Owner) + ' · tell them now:</div><div class="row">' + sendButtons(c) + '</div></div>';
+      if (c.type === 'DEL') return '<div class="item"><div class="t">' + esc(c.Task) + '</div><div class="tiny" style="margin:4px 0">' + esc(c.ID) + ' → ' + esc(c.Owner) + (c.emailed ? ' · emailed ✓' : c.emailError ? ' · email failed, send it yourself:' : ' · tell them now:') + '</div><div class="row">' + sendButtons(c) + '</div></div>';
       return '<div class="item"><div class="t">' + esc(c.task) + '</div><div class="tiny">' + esc(c.id) + ' · in My tasks</div></div>';
     }).join('') + '</div>';
   }
@@ -294,13 +302,13 @@ function moreView() {
   if (!S) return loading();
   var set = S.settings || {};
   var h = '<div class="card"><h3>Team contacts</h3>' + people().map(function (p) {
-      return '<div class="item row sp"><div><b>' + esc(p.Name) + '</b><div class="tiny">' + (p.WhatsApp ? '📱 ' + esc(p.WhatsApp) : '<span style="color:var(--bad)">no number</span>') + (p.Handles ? ' · ' + esc(p.Handles) : '') + '</div></div><button class="sm" data-act="editPerson" data-v="' + esc(p.Name) + '">Edit</button></div>'; }).join('') + '</div>';
+      return '<div class="item row sp"><div><b>' + esc(p.Name) + '</b><div class="tiny">' + (p.WhatsApp ? '📱 ' + esc(p.WhatsApp) : '<span style="color:var(--bad)">no number</span>') + (p.Handles ? ' · ' + esc(p.Handles) : '') + '</div></div><div class="row">' + (p.pageUrl ? '<button class="sm" data-act="copyPage" data-v="' + esc(p.Name) + '">Copy task page</button>' : '') + '<button class="sm" data-act="editPerson" data-v="' + esc(p.Name) + '">Edit</button></div></div>'; }).join('') + '</div>';
   h += '<div class="card"><h3>Checklists</h3>' + (S.rec || []).map(function (r) {
     return '<div class="item row sp"><div style="flex:1"><div class="t">' + esc(r['Checklist Item']) + '</div><div class="tiny">' + esc(r.Frequency) + ' · ' + esc(r.Owner) + '</div></div>' +
       '<button class="sm ' + (r.Status === 'Done' ? 'ok' : '') + '" data-act="recToggle" data-id="' + esc(r.ID) + '" data-v="' + (r.Status === 'Done' ? 'Pending' : 'Done') + '">' + (r.Status === 'Done' ? '✓ Done' : 'Mark done') + '</button></div>'; }).join('') + '</div>';
   h += '<div class="card"><h3>Briefing</h3><div class="brief">' + esc(briefText) + '</div><div class="row" style="margin-top:8px"><button class="sm" data-act="brief">Get briefing</button><button class="sm" data-act="speak">🔊 Read aloud</button></div></div>';
   h += '<div class="card"><h3>Settings</h3><div class="chips">' +
-    [['YASH_DIGEST', '8 AM digest to me', set.yashDigest], ['NOTIFY_STUCK', 'Email me when stuck', set.notifyStuck], ['STAFF_DIGEST', '8 AM digest to staff', set.staffDigest]].map(function (x) {
+    (parseFloat(S.version) >= 4.3 ? [['AUTO_EMAIL', 'Email people when I give a task', set.autoEmail]] : []).concat([['YASH_DIGEST', '8 AM digest to me', set.yashDigest], ['NOTIFY_STUCK', 'Email me when stuck', set.notifyStuck], ['STAFF_DIGEST', '8 AM digest to staff', set.staffDigest]]).map(function (x) {
       return chip(x[1], x[2], 'toggle', x[0], ' data-on="' + (x[2] ? 1 : 0) + '"'); }).join('') + '</div>' +
     '<div class="tiny">Staff digest emails your team every morning. Keep it off until you want it.</div>' +
     '<div class="hr"></div><div class="tiny">Backend v' + esc(S.version) + '</div>' +
@@ -372,6 +380,7 @@ var ACTIONS = {
   needPhone: function (el) { toast('Add ' + el.dataset.v + "'s WhatsApp number in More > Team contacts", true); },
   email: function (el) { run(function () { return api('send_email', { id: el.dataset.id, mode: 'task' }).then(function (j) { return refresh(true).then(function () { toast('Emailed ' + j.email); }); }); }); },
   copyLink: function (el) { var d = findDel(el.dataset.id); copyText(d.staffUrl).then(function () { toast('Link copied'); }); },
+  copyPage: function (el) { var p = (S.people || []).filter(function (x) { return x.Name === el.dataset.v; })[0]; if (p && p.pageUrl) copyText(p.pageUrl).then(function () { toast(p.Name + "'s task page link copied"); }); },
   nudge: function (el) { var n = (S.nudges || []).filter(function (x) { return x.owner === el.dataset.v; })[0]; if (n && n.waUrl) openUrl(n.waUrl); },
   ceoDone: function (el) { act('ceo_update', { id: el.dataset.id, status: 'Done' }, 'Done'); },
   ceoToday: function (el) { act('ceo_update', { id: el.dataset.id, status: 'Today' }, 'Added to today'); },
